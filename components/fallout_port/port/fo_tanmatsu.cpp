@@ -16,6 +16,9 @@
 #include <SDL.h>
 
 #include <atomic>
+#include <cctype>
+#include <string>
+#include <unordered_set>
 #include <cerrno>
 #include <cstdarg>
 #include <cstdio>
@@ -39,6 +42,7 @@
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/idf_additions.h"
+#include "freertos/semphr.h"
 #include "freertos/task.h"
 #include "sdkconfig.h"
 #include "sdl2_tanmatsu.h"
@@ -46,6 +50,10 @@
 #include "usb_mouse.h"
 
 static const char TAG[] = "fallout";
+
+extern "C" {
+static void top_names_start(void);  // the file wrappers' folder list, below
+}
 
 // The engines' main(), renamed by the build (-Dmain=fallout1_main), so with
 // C++ linkage. A game that is not in this build is NULL.
@@ -160,6 +168,30 @@ static void alloc_failed(size_t size, uint32_t caps, const char* function)
 }
 
 #ifndef FO_RELEASE
+// File calls that take 5 ms or more (the first 50), and the time all file
+// calls took: how the slow archive opens and name checks were found
+// (NOTES.md, builds 20 to 24).
+static uint32_t file_calls, slow_file_calls;
+static int64_t  file_call_us;
+
+static void file_call_done(const char* what, const char* path, int64_t start_us)
+{
+    const int64_t dt = esp_timer_get_time() - start_us;
+    file_calls++;
+    file_call_us += dt;
+    if (dt >= 5000 && ++slow_file_calls <= 50) {
+        ESP_LOGI(TAG, "slow %s %s: %lld ms at %lld ms", what, path ? path : "?", (long long)(dt / 1000),
+                 (long long)(esp_timer_get_time() / 1000));
+    }
+}
+#define FILE_CALL_START() const int64_t file_call_t0 = esp_timer_get_time()
+#define FILE_CALL_DONE(what, path) file_call_done(what, path, file_call_t0)
+#else
+#define FILE_CALL_START() ((void)0)
+#define FILE_CALL_DONE(what, path) ((void)0)
+#endif
+
+#ifndef FO_RELEASE
 static void heartbeat_task(void* arg)
 {
     (void)arg;
@@ -176,6 +208,8 @@ static void heartbeat_task(void* arg)
                  (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM),
                  game_handle ? (unsigned)uxTaskGetStackHighWaterMark(game_handle) : 0u,
                  sdl2_video_frame_number());
+        ESP_LOGI(TAG, "file calls: %u, %lld ms in all, %u of 5 ms or more", (unsigned)file_calls,
+                 (long long)(file_call_us / 1000), (unsigned)slow_file_calls);
         sdlog_sync();
         fflush(stdout);
         fsync(fileno(stdout));
@@ -193,6 +227,7 @@ void fo_tanmatsu_start(void (*show_error_function)(const char* message))
     }
 #endif
     heap_caps_register_failed_alloc_callback(alloc_failed);
+    top_names_start();
     char sha[17] = {0};
     esp_app_get_elf_sha256(sha, sizeof(sha));
     ESP_LOGI(TAG, "Build %s, ELF %s", esp_app_get_description()->version, sha);
@@ -332,6 +367,11 @@ extern "C" {
 
 FILE* __real_fopen(const char* path, const char* mode);
 int __real_stat(const char* path, struct stat* st);
+DIR* __real_opendir(const char* path);
+static bool top_name_missing(const char* path);
+static void files_changed(void);
+static FILE* dat_file_reuse(const char* path, const char* mode);
+static void dat_file_park(FILE* f, const char* path, const char* mode);
 
 // Fallout 2 takes its screen size from f2_res.ini (svga.cc). A copy from
 // GOG or the high-resolution patch may ask for 1024x768, which the panel
@@ -385,7 +425,19 @@ FILE* __wrap_fopen(const char* path, const char* mode)
         snprintf(buf, sizeof(buf), "%s/" RES_INI_NAME, game->data_dir);
         return __real_fopen(buf, mode);
     }
-    return __real_fopen(absolute(path, buf), mode);
+    if (mode != nullptr && (mode[0] != 'r' || strchr(mode, '+') != nullptr)) {
+        files_changed();
+    }
+    const char* full = absolute(path, buf);
+    FILE*       f    = dat_file_reuse(full, mode);
+    if (f != nullptr) {
+        return f;
+    }
+    FILE_CALL_START();
+    f = __real_fopen(full, mode);
+    FILE_CALL_DONE("fopen", path);
+    dat_file_park(f, full, mode);
+    return f;
 }
 
 int __real_open(const char* path, int flags, int mode);
@@ -396,34 +448,218 @@ int __wrap_open(const char* path, int flags, ...)
     va_start(ap, flags);
     const int mode = (flags & O_CREAT) ? va_arg(ap, int) : 0;
     va_end(ap);
-    return __real_open(absolute(path, buf), flags, mode);
+    if ((flags & O_ACCMODE) != O_RDONLY || (flags & O_CREAT)) {
+        files_changed();
+    }
+    FILE_CALL_START();
+    const int fd = __real_open(absolute(path, buf), flags, mode);
+    FILE_CALL_DONE("open", path);
+    return fd;
 }
 
 DIR* __real_opendir(const char* path);
 DIR* __wrap_opendir(const char* path)
 {
     char buf[PATH_SIZE];
-    return __real_opendir(absolute(path, buf));
+    FILE_CALL_START();
+    DIR* d = __real_opendir(absolute(path, buf));
+    FILE_CALL_DONE("opendir", path);
+    return d;
 }
 
 int __real_stat(const char* path, struct stat* st);
 int __wrap_stat(const char* path, struct stat* st)
 {
     char buf[PATH_SIZE];
-    return __real_stat(absolute(path, buf), st);
+    if (top_name_missing(path)) {
+        errno = ENOENT;
+        return -1;
+    }
+    FILE_CALL_START();
+    const int r = __real_stat(absolute(path, buf), st);
+    FILE_CALL_DONE("stat", path);
+    return r;
+}
+
+// The names in the game's top folder, read once. FatFS takes about 10 ms
+// to find that a name is not there (it reads the whole folder), and
+// Fallout 2 asks for patch000.dat to patch999.dat with access(): 10 s at
+// every start. access() and stat() answer "not there" from this list. Any
+// write, delete, rename or new folder clears it.
+// Made by fo_tanmatsu_start(), for the folder list and the .dat handles
+// below: before the game starts (main.c makes the
+// game's folder and its log there) every call goes to the card.
+static SemaphoreHandle_t               top_names_lock;
+static std::unordered_set<std::string> top_names;
+static bool                            top_names_valid;
+
+// Open read handles of the game's .dat archives. Opening master.dat takes
+// 68 ms (FatFS fast seek maps all its clusters at every open), up to 1.3 s
+// while other reads wait, and the archive code opens it again for every
+// file it reads from it: 4663 opens, 264 s in 5 minutes of play. fclose()
+// keeps the handle here, and the next fopen() of the same archive for
+// reading gets it back, at its start.
+struct dat_file {
+    FILE* file;
+    bool  in_use;
+    char  path[PATH_SIZE];  // empty: closes at its fclose()
+};
+static dat_file dat_files[4];
+
+static bool is_dat_read(const char* path, const char* mode)
+{
+    if (top_names_lock == nullptr || path == nullptr || mode == nullptr) {
+        return false;
+    }
+    if (strcmp(mode, "rb") != 0 && strcmp(mode, "r") != 0) {
+        return false;
+    }
+    const size_t length = strlen(path);
+    return length > 4 && length < PATH_SIZE && strcasecmp(path + length - 4, ".dat") == 0;
+}
+
+static FILE* dat_file_reuse(const char* path, const char* mode)
+{
+    if (!is_dat_read(path, mode)) {
+        return nullptr;
+    }
+    FILE* found = nullptr;
+    xSemaphoreTakeRecursive(top_names_lock, portMAX_DELAY);
+    for (dat_file& slot : dat_files) {
+        if (slot.file != nullptr && !slot.in_use && strcmp(slot.path, path) == 0) {
+            slot.in_use = true;
+            found       = slot.file;
+            break;
+        }
+    }
+    xSemaphoreGiveRecursive(top_names_lock);
+    if (found != nullptr) {
+        clearerr(found);
+        fseek(found, 0, SEEK_SET);
+    }
+    return found;
+}
+
+static void dat_file_park(FILE* f, const char* path, const char* mode)
+{
+    if (f == nullptr || !is_dat_read(path, mode)) {
+        return;
+    }
+    xSemaphoreTakeRecursive(top_names_lock, portMAX_DELAY);
+    for (dat_file& slot : dat_files) {
+        if (slot.file == nullptr) {
+            slot.file   = f;
+            slot.in_use = true;
+            strcpy(slot.path, path);
+            break;
+        }
+    }
+    xSemaphoreGiveRecursive(top_names_lock);
+}
+
+int __real_fclose(FILE* f);
+int __wrap_fclose(FILE* f)
+{
+    if (top_names_lock != nullptr && f != nullptr) {
+        xSemaphoreTakeRecursive(top_names_lock, portMAX_DELAY);
+        for (dat_file& slot : dat_files) {
+            if (slot.file == f) {
+                slot.in_use = false;
+                if (slot.path[0] == '\0') {
+                    slot.file = nullptr;
+                    break;
+                }
+                xSemaphoreGiveRecursive(top_names_lock);
+                return 0;
+            }
+        }
+        xSemaphoreGiveRecursive(top_names_lock);
+    }
+    return __real_fclose(f);
+}
+
+static void files_changed(void)
+{
+    if (top_names_lock == nullptr) {
+        return;
+    }
+    xSemaphoreTakeRecursive(top_names_lock, portMAX_DELAY);
+    top_names_valid = false;
+    top_names.clear();
+    // A write may change an archive: no handle opened before it is used
+    // again. One in use closes at its fclose().
+    for (dat_file& slot : dat_files) {
+        if (slot.file != nullptr && !slot.in_use) {
+            __real_fclose(slot.file);
+            slot.file = nullptr;
+        }
+        slot.path[0] = '\0';
+    }
+    xSemaphoreGiveRecursive(top_names_lock);
+}
+
+static std::string lower(const char* text)
+{
+    std::string out(text);
+    for (char& c : out) {
+        c = (char)tolower((unsigned char)c);
+    }
+    return out;
+}
+
+// True when path is a name in the game's top folder that is not there.
+static bool top_name_missing(const char* path)
+{
+    if (top_names_lock == nullptr || game == nullptr || path == nullptr || path[0] == '/') {
+        return false;
+    }
+    while (path[0] == '.' && (path[1] == '/' || path[1] == '\\')) {
+        path += 2;
+    }
+    if (path[0] == '\0' || strchr(path, '/') != nullptr || strchr(path, '\\') != nullptr) {
+        return false;
+    }
+    xSemaphoreTakeRecursive(top_names_lock, portMAX_DELAY);
+    if (!top_names_valid) {
+        DIR* dir = __real_opendir(game->data_dir);
+        if (dir != nullptr) {
+            while (struct dirent* entry = readdir(dir)) {
+                top_names.insert(lower(entry->d_name));
+            }
+            closedir(dir);
+            top_names_valid = true;
+            ESP_LOGI(TAG, "%u names in %s", (unsigned)top_names.size(), game->data_dir);
+        }
+    }
+    const bool missing = top_names_valid && top_names.count(lower(path)) == 0;
+    xSemaphoreGiveRecursive(top_names_lock);
+    return missing;
+}
+
+static void top_names_start(void)
+{
+    top_names_lock = xSemaphoreCreateRecursiveMutex();
 }
 
 int __real_access(const char* path, int mode);
 int __wrap_access(const char* path, int mode)
 {
     char buf[PATH_SIZE];
-    return __real_access(absolute(path, buf), mode);
+    if (top_name_missing(path)) {
+        errno = ENOENT;
+        return -1;
+    }
+    FILE_CALL_START();
+    const int r = __real_access(absolute(path, buf), mode);
+    FILE_CALL_DONE("access", path);
+    return r;
 }
 
 int __real_unlink(const char* path);
 int __wrap_unlink(const char* path)
 {
     char buf[PATH_SIZE];
+    files_changed();
     return __real_unlink(absolute(path, buf));
 }
 
@@ -431,6 +667,7 @@ int __real_remove(const char* path);
 int __wrap_remove(const char* path)
 {
     char buf[PATH_SIZE];
+    files_changed();
     return __real_remove(absolute(path, buf));
 }
 
@@ -438,6 +675,7 @@ int __real_rename(const char* from, const char* to);
 int __wrap_rename(const char* from, const char* to)
 {
     char a[PATH_SIZE], b[PATH_SIZE];
+    files_changed();
     return __real_rename(absolute(from, a), absolute(to, b));
 }
 
@@ -445,6 +683,7 @@ int __real_mkdir(const char* path, mode_t mode);
 int __wrap_mkdir(const char* path, mode_t mode)
 {
     char buf[PATH_SIZE];
+    files_changed();
     return __real_mkdir(absolute(path, buf), mode);
 }
 

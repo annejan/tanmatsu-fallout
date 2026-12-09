@@ -77,6 +77,21 @@
 
 ## Lessons for the skill
 
+- On the SD card, opening a big file is slow: with CONFIG_FATFS_USE_FASTSEEK,
+  FatFS maps all clusters of the file at every fopen() (68 ms for a 300 MB
+  master.dat, up to 1.3 s while other reads wait). Games that reopen an
+  archive for every file they read from it (Fallout's dfile, others alike)
+  lose most of their time there. Wrap fclose() and keep a few read handles
+  of the archive; give one back (fseek to 0, clearerr) at the next fopen of
+  the same path for reading. Close the idle ones at any write, delete or
+  rename. Measure first: time fopen/open/stat/access and log the slow ones.
+- A check for a file that is not there costs about 10 ms on FatFS (it reads
+  the whole folder). Answer "not there" from a folder list read once, if a
+  game probes many names (Fallout 2: patch000.dat to patch999.dat, 10 s).
+- Do not take a C++ std::mutex (or make anything lazily) in a libc wrapper
+  that can run before the game starts: build 21 went back to the launcher
+  at once, with no log. Create the lock when the game starts, and pass every
+  earlier call straight through.
 - Never call heap_caps_get_largest_free_block() (or heap_caps_get_info,
   heap_caps_print_heap_info, heap_caps_check_integrity) periodically. It walks
   every block under the heap spinlock with interrupts off. With an engine
@@ -146,3 +161,10 @@ The light-blue blinks, confirmed by Renze (badge.team), via the human: "Dat is w
 | 18 | Build 17: Fallout 2 runs (the human: full width, in game quite playable, films smooth but not full screen, new game a bit slow). Films: Direct mode, 640x480 at (80,0): already full height. Startup: 25 s before the first picture: gameDbInit() looks for patch000.dat..patch999.dat with compat_access(), and compat_resolve_path() reads the whole folder for each (about 20 ms). Now compat_resolve_path() does nothing in both engines (patched copies; FatFS ignores case). Internal RAM fell to 21 KB free: CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL 512 -> 128, as Shadow Warrior. |
 | 19 | Build 18: the human: faster, plays faster; intro films have bars on top and bottom (the film is smaller than 640x480). Fallout 2 draws films straight into the screen (_scr_blit, direct mode), so the Fallout 1 film detection (a blit from a surface of its own) never fired. A patched copy of movie.cc calls sdl2_video_film_rect(dst_x, dst_y, dst_width, dst_height) with each frame; the display then shows only that part, scaled to the panel height. (CMake splits patch texts at semicolons: the call is joined with a comma, the declaration comes with -include sdl2_tanmatsu.h.) |
 | 19 result | The human: "Videos looks perfect (tiny black bars above and below)". The intro is 640x320, shown at 800x400. Startup now 15 s to the first picture (was 28 s); internal RAM still dips to about 21 KB free. |
+| 20 | Measuring: file calls of 5 ms or more, and internal allocations (CONFIG_HEAP_USE_HOOKS, debug, revert). Result: access() of a name that is not there takes about 10 ms itself (FatFS reads the folder), so patch000..999.dat still cost 10 s. Internal RAM: about 9000 game blocks of up to 128 bytes, steady at about 21 KB free over 5 minutes (no leak); larger internal blocks are task stacks (caps 0x804). |
+| 21 | access() and stat() answer "not there" for names in the game's top folder from a list read once (cleared by any write, delete, rename or mkdir). |
+| 21-22 | Build 21 (folder list behind a std::mutex, also cleared by main.c's mkdir and log rotation before the game started): both games went back to the launcher at once, no log, no crash record. Build 22 (cache off): Fallout 1 fine. |
+| 23 | The folder list starts with the game (fo_tanmatsu_start), behind a FreeRTOS recursive mutex; before that every call goes to the card. Logs the number of names when it reads the folder. |
+| 23 | Result: starts as before, the patch*.dat checks are gone (1 of 1000 left), but the time goes to opening master.dat: 68 ms at every open (FatFS fast seek maps all clusters), up to 1.3 s; 4663 opens took 264 s in 5 minutes of play. |
+| 24 | fclose() keeps up to 4 read handles of .dat archives; the next fopen("rb") of the same archive gets one back at offset 0. Any write, delete or rename closes the idle ones. |
+| 24 | Result: "a million times better". Fallout 2 first picture at 7 s (was 15 s); file calls 6.6 s in 80 s of play (was 264 s in 5 minutes); 34-38 fps; Fallout 1 fine. |
