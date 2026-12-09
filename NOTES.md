@@ -173,3 +173,6 @@ The light-blue blinks, confirmed by Renze (badge.team), via the human: "Dat is w
 | 26 | Result: same error. The log: SAVE.DAT "wb" goes to /sd/fallout2/SAVEGAME/SLOT01/ (ENOENT), while the slot folder was made in data/SAVEGAME. xbaseOpen() adds the data folder only if getcwd() and chdir() work; ESP-IDF has neither, so data/ was never searched or written. Older than build 24. |
 | 27 | getcwd() gives the game folder, chdir() succeeds for a folder and changes nothing (wrapped). |
 | 27 | Result: saving and loading work, also from the main menu. |
+| 27 | Playtester: loading felt a bit slower. Log: with data/ now searched first, 1462 lookups of files that are not there (10 ms each); file calls 92 s in 3 minutes. |
+| 28 | Folder lists (hashes of the lower-case names, in PSRAM, up to 24 folders) for every folder under the game folder replace the top-folder list: fopen/open for reading, stat and access answer "not there" from them. |
+| 28 | Result: all worked (save, map change, load, Fallout 1). Fallout 2 file calls 10 s in 2 minutes of play (was 92 s in 3 minutes). |

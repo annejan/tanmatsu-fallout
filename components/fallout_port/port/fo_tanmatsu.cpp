@@ -18,7 +18,7 @@
 #include <atomic>
 #include <cctype>
 #include <string>
-#include <unordered_set>
+#include <algorithm>
 #include <cerrno>
 #include <cstdarg>
 #include <cstdio>
@@ -52,7 +52,7 @@
 static const char TAG[] = "fallout";
 
 extern "C" {
-static void top_names_start(void);  // the file wrappers' folder list, below
+static void files_start(void);  // the file wrappers' lock and folder lists, below
 }
 
 // The engines' main(), renamed by the build (-Dmain=fallout1_main), so with
@@ -227,7 +227,7 @@ void fo_tanmatsu_start(void (*show_error_function)(const char* message))
     }
 #endif
     heap_caps_register_failed_alloc_callback(alloc_failed);
-    top_names_start();
+    files_start();
     char sha[17] = {0};
     esp_app_get_elf_sha256(sha, sizeof(sha));
     ESP_LOGI(TAG, "Build %s, ELF %s", esp_app_get_description()->version, sha);
@@ -368,7 +368,8 @@ extern "C" {
 FILE* __real_fopen(const char* path, const char* mode);
 int __real_stat(const char* path, struct stat* st);
 DIR* __real_opendir(const char* path);
-static bool top_name_missing(const char* path);
+static bool path_missing(const char* full);
+static void folder_lists_clear(void);
 static void files_changed(void);
 static bool dat_files_close_idle(void);
 static FILE* dat_file_reuse(const char* path, const char* mode);
@@ -434,6 +435,10 @@ FILE* __wrap_fopen(const char* path, const char* mode)
     if (f != nullptr) {
         return f;
     }
+    if (mode != nullptr && mode[0] == 'r' && strchr(mode, '+') == nullptr && path_missing(full)) {
+        errno = ENOENT;
+        return nullptr;
+    }
     FILE_CALL_START();
     f = __real_fopen(full, mode);
     FILE_CALL_DONE("fopen", path);
@@ -442,7 +447,7 @@ FILE* __wrap_fopen(const char* path, const char* mode)
         f = __real_fopen(full, mode);
     }
 #ifndef FO_RELEASE
-    if (f == nullptr) {
+    if (f == nullptr && (mode[0] != 'r' || errno != ENOENT)) {
         ESP_LOGW(TAG, "fopen %s \"%s\": %s", full, mode, strerror(errno));
     }
 #endif
@@ -461,8 +466,13 @@ int __wrap_open(const char* path, int flags, ...)
     if ((flags & O_ACCMODE) != O_RDONLY || (flags & O_CREAT)) {
         files_changed();
     }
+    const char* full = absolute(path, buf);
+    if ((flags & O_ACCMODE) == O_RDONLY && !(flags & O_CREAT) && path_missing(full)) {
+        errno = ENOENT;
+        return -1;
+    }
     FILE_CALL_START();
-    const int fd = __real_open(absolute(path, buf), flags, mode);
+    const int fd = __real_open(full, flags, mode);
     FILE_CALL_DONE("open", path);
     return fd;
 }
@@ -480,28 +490,22 @@ DIR* __wrap_opendir(const char* path)
 int __real_stat(const char* path, struct stat* st);
 int __wrap_stat(const char* path, struct stat* st)
 {
-    char buf[PATH_SIZE];
-    if (top_name_missing(path)) {
+    char        buf[PATH_SIZE];
+    const char* full = absolute(path, buf);
+    if (path_missing(full)) {
         errno = ENOENT;
         return -1;
     }
     FILE_CALL_START();
-    const int r = __real_stat(absolute(path, buf), st);
+    const int r = __real_stat(full, st);
     FILE_CALL_DONE("stat", path);
     return r;
 }
 
-// The names in the game's top folder, read once. FatFS takes about 10 ms
-// to find that a name is not there (it reads the whole folder), and
-// Fallout 2 asks for patch000.dat to patch999.dat with access(): 10 s at
-// every start. access() and stat() answer "not there" from this list. Any
-// write, delete, rename or new folder clears it.
-// Made by fo_tanmatsu_start(), for the folder list and the .dat handles
-// below: before the game starts (main.c makes the
-// game's folder and its log there) every call goes to the card.
-static SemaphoreHandle_t               top_names_lock;
-static std::unordered_set<std::string> top_names;
-static bool                            top_names_valid;
+// The file wrappers' lock, made by fo_tanmatsu_start(): before the game
+// starts (main.c makes the game's folder and its log there) every call
+// goes straight to the card.
+static SemaphoreHandle_t files_lock;
 
 // Open read handles of the game's .dat archives. Opening master.dat takes
 // 68 ms (FatFS fast seek maps all its clusters at every open), up to 1.3 s
@@ -518,7 +522,7 @@ static dat_file dat_files[4];
 
 static bool is_dat_read(const char* path, const char* mode)
 {
-    if (top_names_lock == nullptr || path == nullptr || mode == nullptr) {
+    if (files_lock == nullptr || path == nullptr || mode == nullptr) {
         return false;
     }
     if (strcmp(mode, "rb") != 0 && strcmp(mode, "r") != 0) {
@@ -534,7 +538,7 @@ static FILE* dat_file_reuse(const char* path, const char* mode)
         return nullptr;
     }
     FILE* found = nullptr;
-    xSemaphoreTakeRecursive(top_names_lock, portMAX_DELAY);
+    xSemaphoreTakeRecursive(files_lock, portMAX_DELAY);
     for (dat_file& slot : dat_files) {
         if (slot.file != nullptr && !slot.in_use && strcmp(slot.path, path) == 0) {
             slot.in_use = true;
@@ -542,7 +546,7 @@ static FILE* dat_file_reuse(const char* path, const char* mode)
             break;
         }
     }
-    xSemaphoreGiveRecursive(top_names_lock);
+    xSemaphoreGiveRecursive(files_lock);
     if (found != nullptr) {
         clearerr(found);
         fseek(found, 0, SEEK_SET);
@@ -555,7 +559,7 @@ static void dat_file_park(FILE* f, const char* path, const char* mode)
     if (f == nullptr || !is_dat_read(path, mode)) {
         return;
     }
-    xSemaphoreTakeRecursive(top_names_lock, portMAX_DELAY);
+    xSemaphoreTakeRecursive(files_lock, portMAX_DELAY);
     for (dat_file& slot : dat_files) {
         if (slot.file == nullptr) {
             slot.file   = f;
@@ -564,14 +568,14 @@ static void dat_file_park(FILE* f, const char* path, const char* mode)
             break;
         }
     }
-    xSemaphoreGiveRecursive(top_names_lock);
+    xSemaphoreGiveRecursive(files_lock);
 }
 
 int __real_fclose(FILE* f);
 int __wrap_fclose(FILE* f)
 {
-    if (top_names_lock != nullptr && f != nullptr) {
-        xSemaphoreTakeRecursive(top_names_lock, portMAX_DELAY);
+    if (files_lock != nullptr && f != nullptr) {
+        xSemaphoreTakeRecursive(files_lock, portMAX_DELAY);
         for (dat_file& slot : dat_files) {
             if (slot.file == f) {
                 slot.in_use = false;
@@ -579,11 +583,11 @@ int __wrap_fclose(FILE* f)
                     slot.file = nullptr;
                     break;
                 }
-                xSemaphoreGiveRecursive(top_names_lock);
+                xSemaphoreGiveRecursive(files_lock);
                 return 0;
             }
         }
-        xSemaphoreGiveRecursive(top_names_lock);
+        xSemaphoreGiveRecursive(files_lock);
     }
     return __real_fclose(f);
 }
@@ -591,11 +595,11 @@ int __wrap_fclose(FILE* f)
 // Closes the kept archive handles nobody uses; true if there were any.
 static bool dat_files_close_idle(void)
 {
-    if (top_names_lock == nullptr) {
+    if (files_lock == nullptr) {
         return false;
     }
     bool closed = false;
-    xSemaphoreTakeRecursive(top_names_lock, portMAX_DELAY);
+    xSemaphoreTakeRecursive(files_lock, portMAX_DELAY);
     for (dat_file& slot : dat_files) {
         if (slot.file != nullptr && !slot.in_use) {
             __real_fclose(slot.file);
@@ -603,18 +607,17 @@ static bool dat_files_close_idle(void)
             closed    = true;
         }
     }
-    xSemaphoreGiveRecursive(top_names_lock);
+    xSemaphoreGiveRecursive(files_lock);
     return closed;
 }
 
 static void files_changed(void)
 {
-    if (top_names_lock == nullptr) {
+    if (files_lock == nullptr) {
         return;
     }
-    xSemaphoreTakeRecursive(top_names_lock, portMAX_DELAY);
-    top_names_valid = false;
-    top_names.clear();
+    xSemaphoreTakeRecursive(files_lock, portMAX_DELAY);
+    folder_lists_clear();
     // A write may change an archive: no handle opened before it is used
     // again. One in use closes at its fclose().
     for (dat_file& slot : dat_files) {
@@ -624,62 +627,159 @@ static void files_changed(void)
         }
         slot.path[0] = '\0';
     }
-    xSemaphoreGiveRecursive(top_names_lock);
+    xSemaphoreGiveRecursive(files_lock);
 }
 
-static std::string lower(const char* text)
+// Name lists of the folders under the game's folder, read once each.
+// FatFS takes about 10 ms to find that a name is not there (it reads the
+// whole folder). Fallout 2 asks for patch000.dat to patch999.dat at every
+// start (10 s), and looks in data/ first for every file it then reads from
+// master.dat (1462 misses in 3 minutes of play). fopen() and open() for
+// reading, stat() and access() answer "not there" from these lists. A list
+// holds hashes of the lower-case names, in PSRAM: two names with one hash
+// only send a lookup to the card. Any write, delete, rename or new folder
+// clears them all.
+struct folder_names {
+    char      path[PATH_SIZE];  // lower case; empty: a free slot
+    uint32_t* hashes;           // sorted
+    size_t    count;
+};
+#define FOLDER_LISTS 24
+static folder_names* folder_lists;  // FOLDER_LISTS of them, in PSRAM
+static int           next_folder_list;
+
+static uint32_t name_hash(const char* name, size_t length)
 {
-    std::string out(text);
-    for (char& c : out) {
-        c = (char)tolower((unsigned char)c);
+    uint32_t hash = 2166136261u;
+    for (size_t i = 0; i < length; i++) {
+        hash = (hash ^ (uint8_t)tolower((unsigned char)name[i])) * 16777619u;
     }
-    return out;
+    return hash;
 }
 
-// True when path is a name in the game's top folder that is not there.
-static bool top_name_missing(const char* path)
+static void folder_lists_clear(void)
 {
-    if (top_names_lock == nullptr || game == nullptr || path == nullptr || path[0] == '/') {
-        return false;
+    for (int i = 0; folder_lists != nullptr && i < FOLDER_LISTS; i++) {
+        free(folder_lists[i].hashes);
+        folder_lists[i] = {};
     }
-    while (path[0] == '.' && (path[1] == '/' || path[1] == '\\')) {
-        path += 2;
-    }
-    if (path[0] == '\0' || strchr(path, '/') != nullptr || strchr(path, '\\') != nullptr) {
-        return false;
-    }
-    xSemaphoreTakeRecursive(top_names_lock, portMAX_DELAY);
-    if (!top_names_valid) {
-        DIR* dir = __real_opendir(game->data_dir);
-        if (dir != nullptr) {
-            while (struct dirent* entry = readdir(dir)) {
-                top_names.insert(lower(entry->d_name));
-            }
-            closedir(dir);
-            top_names_valid = true;
-            ESP_LOGI(TAG, "%u names in %s", (unsigned)top_names.size(), game->data_dir);
+}
+
+// The list of folder dir (lower case, from the root), read now if needed;
+// nullptr if the folder cannot be read. Call with files_lock held.
+static const folder_names* folder_list(const char* dir)
+{
+    for (int i = 0; i < FOLDER_LISTS; i++) {
+        if (folder_lists[i].path[0] != '\0' && strcmp(folder_lists[i].path, dir) == 0) {
+            return &folder_lists[i];
         }
     }
-    const bool missing = top_names_valid && top_names.count(lower(path)) == 0;
-    xSemaphoreGiveRecursive(top_names_lock);
+    DIR* d = __real_opendir(dir);
+    if (d == nullptr) {
+        return nullptr;
+    }
+    size_t    capacity = 64, count = 0;
+    uint32_t* hashes   = (uint32_t*)heap_caps_malloc(capacity * sizeof(uint32_t), MALLOC_CAP_SPIRAM);
+    while (hashes != nullptr) {
+        struct dirent* entry = readdir(d);
+        if (entry == nullptr) {
+            break;
+        }
+        if (count == capacity) {
+            capacity *= 2;
+            uint32_t* bigger =
+                (uint32_t*)heap_caps_realloc(hashes, capacity * sizeof(uint32_t), MALLOC_CAP_SPIRAM);
+            if (bigger == nullptr) {
+                free(hashes);
+                hashes = nullptr;
+                break;
+            }
+            hashes = bigger;
+        }
+        hashes[count++] = name_hash(entry->d_name, strlen(entry->d_name));
+    }
+    closedir(d);
+    if (hashes == nullptr) {
+        return nullptr;
+    }
+    std::sort(hashes, hashes + count);
+    folder_names& slot = folder_lists[next_folder_list];
+    next_folder_list   = (next_folder_list + 1) % FOLDER_LISTS;
+    free(slot.hashes);
+    strcpy(slot.path, dir);
+    slot.hashes = hashes;
+    slot.count  = count;
+    return &slot;
+}
+
+// True when full (a path from the root) is under the game's folder and is
+// not there: its name, or one of its folders, is not in the folder above.
+static bool path_missing(const char* full)
+{
+    if (files_lock == nullptr || folder_lists == nullptr || game == nullptr || full == nullptr) {
+        return false;
+    }
+    const size_t base = strlen(game->data_dir);
+    if (strncasecmp(full, game->data_dir, base) != 0 || full[base] != '/') {
+        return false;
+    }
+    char dir[PATH_SIZE];
+    for (size_t i = 0; i <= base; i++) {
+        dir[i] = (char)tolower((unsigned char)game->data_dir[i]);
+    }
+    size_t dir_length = base;
+    bool   missing    = false;
+    xSemaphoreTakeRecursive(files_lock, portMAX_DELAY);
+    for (const char* name = full + base + 1; *name != '\0';) {
+        const char*  end    = strchr(name, '/');
+        const size_t length = end != nullptr ? (size_t)(end - name) : strlen(name);
+        if (length == 2 && name[0] == '.' && name[1] == '.') {
+            break;  // not followed: the card answers
+        }
+        if (length > 0 && !(length == 1 && name[0] == '.')) {
+            const folder_names* list = folder_list(dir);
+            if (list == nullptr) {
+                break;
+            }
+            if (!std::binary_search(list->hashes, list->hashes + list->count, name_hash(name, length))) {
+                missing = true;
+                break;
+            }
+            if (end == nullptr || dir_length + 1 + length >= sizeof(dir)) {
+                break;
+            }
+            dir[dir_length++] = '/';
+            for (size_t i = 0; i < length; i++) {
+                dir[dir_length++] = (char)tolower((unsigned char)name[i]);
+            }
+            dir[dir_length] = '\0';
+        }
+        if (end == nullptr) {
+            break;
+        }
+        name = end + 1;
+    }
+    xSemaphoreGiveRecursive(files_lock);
     return missing;
 }
 
-static void top_names_start(void)
+static void files_start(void)
 {
-    top_names_lock = xSemaphoreCreateRecursiveMutex();
+    folder_lists = (folder_names*)heap_caps_calloc(FOLDER_LISTS, sizeof(folder_names), MALLOC_CAP_SPIRAM);
+    files_lock   = xSemaphoreCreateRecursiveMutex();
 }
 
 int __real_access(const char* path, int mode);
 int __wrap_access(const char* path, int mode)
 {
-    char buf[PATH_SIZE];
-    if (top_name_missing(path)) {
+    char        buf[PATH_SIZE];
+    const char* full = absolute(path, buf);
+    if (path_missing(full)) {
         errno = ENOENT;
         return -1;
     }
     FILE_CALL_START();
-    const int r = __real_access(absolute(path, buf), mode);
+    const int r = __real_access(full, mode);
     FILE_CALL_DONE("access", path);
     return r;
 }
