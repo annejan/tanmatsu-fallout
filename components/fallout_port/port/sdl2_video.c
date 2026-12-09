@@ -69,6 +69,9 @@ static int                 shown_w, shown_h;      // what the panel is set up fo
 static SDL_Surface* film_src;
 static SDL_Rect     film_rect;
 static bool         film_this_frame;
+// Fallout 2 draws its films into the game's screen itself (movie.cc,
+// patched by components/fallout2): film_rect is then a part of the screen.
+static bool film_in_screen;
 static bool                display_ready;
 static unsigned            frame_number;
 
@@ -597,14 +600,17 @@ void SDL_RenderPresent(SDL_Renderer* renderer)
     if (film_this_frame && film_src != NULL) {
         src = film_src;
         r   = film_rect;
+    } else if (film_this_frame && film_in_screen) {
+        r = film_rect;
     }
     film_this_frame = false;
+    film_in_screen  = false;
     if (r.w != shown_w || r.h != shown_h) {
         display_present_wait();
         if (display_set_picture_size(r.w, r.h) == ESP_OK) {
             shown_w = r.w;
             shown_h = r.h;
-            ESP_LOGI(TAG, "Showing %dx%d%s", r.w, r.h, src == s ? "" : " (a film)");
+            ESP_LOGI(TAG, "Showing %dx%d%s", r.w, r.h, (src != s || r.w != s->w || r.h != s->h) ? " (a film)" : "");
         } else {
             src = s;
             r   = (SDL_Rect){0, 0, s->w, s->h};
@@ -707,4 +713,17 @@ int SDL_ShowSimpleMessageBox(Uint32 flags, const char* title, const char* messag
     ESP_LOGE(TAG, "%s: %s", title ? title : "", message ? message : "");
     sdl2_tanmatsu_error_text(message);
     return 0;
+}
+
+// Fallout 2's films (see film_in_screen): the next present shows only this
+// part of the game's screen.
+void sdl2_video_film_rect(int x, int y, int w, int h)
+{
+    if (frame == NULL || x < 0 || y < 0 || w <= 0 || h <= 0 || x + w > frame->w || y + h > frame->h ||
+        (w == frame->w && h == frame->h)) {
+        return;
+    }
+    film_rect       = (SDL_Rect){x, y, w, h};
+    film_in_screen  = true;
+    film_this_frame = true;
 }

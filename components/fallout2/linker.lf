@@ -1,0 +1,13 @@
+# The engine's static data without start values goes to PSRAM.
+# Needs CONFIG_SPIRAM_ALLOW_BSS_SEG_EXTERNAL_MEMORY=y.
+
+[scheme:fo2_extram_bss]
+entries:
+    bss -> extern_ram
+    common -> extern_ram
+
+[mapping:fallout2]
+archive: libfallout2.a
+entries:
+    if ESP_ALLOW_BSS_SEG_EXTERNAL_MEMORY = y:
+        * (fo2_extram_bss)

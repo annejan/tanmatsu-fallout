@@ -2,17 +2,20 @@ Fallout for Tanmatsu
 ====================
 
 Fallout for Tanmatsu is built from Fallout Community Edition
-(https://github.com/alexbatalov/fallout1-ce), a reimplementation of the
-engine of Fallout (1997, Interplay). The parts have these licences.
+(https://github.com/alexbatalov/fallout1-ce and
+https://github.com/alexbatalov/fallout2-ce), reimplementations of the
+engines of Fallout (1997) and Fallout 2 (1998, both Interplay). The parts have these licences.
 LICENSES/ has every licence text; REUSE.toml and the SPDX header of each
 source file say which file is under which.
 
-1. Fallout CE (components/fallout1/fallout1-ce) is copyright Alexander
+1. Fallout CE and Fallout 2 CE (components/fallout1/fallout1-ce and
+   components/fallout2/fallout2-ce) are copyright Alexander
    Batalov and the Fallout CE contributors, under the Sustainable Use
    License, version 1.0 (LICENSES/LicenseRef-SUL-1.0.txt). It allows use,
    copying, changes and distribution free of charge for non-commercial
-   purposes. The build applies one change to a copy of movie_lib.cc
-   (components/fallout1/CMakeLists.txt); the submodule is unchanged.
+   purposes. The build applies one change to a copy of Fallout CE's
+   movie_lib.cc (components/fallout1/CMakeLists.txt); the submodules are
+   unchanged.
 
 2. The Tanmatsu port (main, components/fallout_port, the build files and
    tools) is copyright (c) 2026 Anne Jan Brouwer, under the MIT licence.
@@ -27,11 +30,18 @@ source file say which file is under which.
    Apache License 2.0, with an addition from tanmatsu-descent (8-bit input
    through a palette).
 
-3. The libraries in components/fallout_port/3rdparty, as upstream
-   Fallout CE builds them:
-   - fpattern: MIT, copyright David R Tribble
-   - adecode: MIT, copyright Alexander Batalov
+3. The libraries, as upstream Fallout CE builds them:
+   - fpattern (components/fallout_port/3rdparty): MIT, copyright David R
+     Tribble
+   - adecode (components/fallout_port/3rdparty): MIT, copyright Alexander
+     Batalov
+   - zlib 1.3.1 (components/fallout2/3rdparty, for Fallout 2): zlib
+     licence, copyright Jean-loup Gailly and Mark Adler
 
-The app does not contain game data. Fallout is a trademark of Bethesda
+The apps do not contain game data. Fallout is a trademark of Bethesda
 Softworks, which has nothing to do with this port. Use your own copy of
-the game (the CD, GOG or Steam).
+the games (the CD, GOG or Steam).
+
+metadata/LICENSE, the licence file of the app repository packages, is this
+text followed by the full text of every licence in LICENSES/
+(tools/mklicense.sh).

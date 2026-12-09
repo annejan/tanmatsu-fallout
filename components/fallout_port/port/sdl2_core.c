@@ -246,3 +246,13 @@ void SDL_free(void* mem)
 {
     free(mem);
 }
+
+// Fallout 2's debugPrint() (debug.cc), when no other debug output is set:
+// to the game's messages (stdout, which main.c points at stdout.txt).
+void SDL_LogMessageV(int category, SDL_LogPriority priority, const char* fmt, va_list ap)
+{
+    (void)category;
+    (void)priority;
+    vfprintf(stdout, fmt, ap);
+    fputc('\n', stdout);
+}

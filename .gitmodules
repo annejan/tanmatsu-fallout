@@ -7,3 +7,9 @@
 [submodule "components/fallout_port/3rdparty/adecode"]
 	path = components/fallout_port/3rdparty/adecode
 	url = https://github.com/alexbatalov/adecode.git
+[submodule "components/fallout2/fallout2-ce"]
+	path = components/fallout2/fallout2-ce
+	url = https://github.com/alexbatalov/fallout2-ce.git
+[submodule "components/fallout2/3rdparty/zlib"]
+	path = components/fallout2/3rdparty/zlib
+	url = https://github.com/madler/zlib.git

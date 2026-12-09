@@ -66,7 +66,7 @@ badgelink:
 	cd badgelink/tools; ./install.sh
 
 .PHONY: install
-install: build install-metadata
+install: build install-metadata install-apps
 	cd badgelink/tools; ./badgelink.sh appfs upload $(APP_SLUG) "$(APP_TITLE)" $(APP_REVISION) ../../$(BUILD)/application.bin
 
 .PHONY: install-metadata
@@ -77,6 +77,20 @@ install-metadata:
 	./badgelink.sh fs upload $(APP_DIR)/icon16.png ../../metadata/icon16.png; \
 	./badgelink.sh fs upload $(APP_DIR)/icon32.png ../../metadata/icon32.png; \
 	./badgelink.sh fs upload $(APP_DIR)/icon64.png ../../metadata/icon64.png
+
+# The two launcher apps, "Fallout" and "Fallout 2": scripts for the engine
+# above, each with a game file that names its game (apps/).
+LAUNCHER_APPS := com.annejan.fallout com.annejan.fallout2
+
+.PHONY: install-apps
+install-apps:
+	cd badgelink/tools; \
+	for slug in $(LAUNCHER_APPS); do \
+		./badgelink.sh fs mkdir /int/apps/$$slug || true; \
+		for f in ../../apps/$$slug/*; do \
+			./badgelink.sh fs upload /int/apps/$$slug/$$(basename $$f) $$f || exit 1; \
+		done; \
+	done
 
 .PHONY: run
 run:

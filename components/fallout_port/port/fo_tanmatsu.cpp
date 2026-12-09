@@ -88,14 +88,23 @@ const fo_game_t* fo_tanmatsu_select(void)
     // or "fallout2" on its first line). A plain launch passes a folder.
     const char* arg = NULL;
     if (appfsBootselGet(NULL, &arg) != APPFS_INVALID_FD && arg != NULL && arg[0] != '\0') {
+        ESP_LOGI(TAG, "Boot argument: %s", arg);
+        // The game file is in the launcher's app folder, /int/apps/...,
+        // on the internal FAT, which this app does not mount: then its name
+        // (fallout.game, fallout2.game) says the game.
+        char        line[32] = {0};
         struct stat st;
         if (stat(arg, &st) == 0 && S_ISREG(st.st_mode)) {
-            char  line[32] = {0};
-            FILE* f        = fopen(arg, "r");
+            FILE* f = fopen(arg, "r");
             if (f != NULL) {
                 fgets(line, sizeof(line), f);
                 fclose(f);
             }
+        } else {
+            const char* name = strrchr(arg, '/');
+            snprintf(line, sizeof(line), "%s", name != NULL ? name + 1 : arg);
+        }
+        if (strstr(line, "fallout") != NULL) {
             const int number = strstr(line, "fallout2") != NULL ? 2 : 1;
             ESP_LOGI(TAG, "Started for %s by %s", games[number - 1].title, arg);
             game = &games[number - 1];
@@ -322,9 +331,60 @@ static const char* absolute(const char* path, char* buf)
 extern "C" {
 
 FILE* __real_fopen(const char* path, const char* mode);
+int __real_stat(const char* path, struct stat* st);
+
+// Fallout 2 takes its screen size from f2_res.ini (svga.cc). A copy from
+// GOG or the high-resolution patch may ask for 1024x768, which the panel
+// does not have, so Fallout 2 reads tanmatsu_res.ini in its place: the
+// whole panel, 800x480, unless the player changes that file.
+#define RES_INI_NAME "tanmatsu_res.ini"
+static const char res_ini_text[] =
+    "; Fallout 2's screen on the Tanmatsu. The game reads this file in place\n"
+    "; of f2_res.ini. The panel is 800x480; 640x480 has black bars.\n"
+    "[MAIN]\n"
+    "SCR_WIDTH=800\n"
+    "SCR_HEIGHT=480\n"
+    "WINDOWED=0\n"
+    "SCALE_2X=0\n";
+
+static bool is_res_ini(const char* path)
+{
+    if (game == nullptr || game->number != 2 || path == nullptr) {
+        return false;
+    }
+    const char* name = path;
+    for (const char* p = path; *p != '\0'; p++) {
+        if (*p == '/' || *p == '\\') {
+            name = p + 1;
+        }
+    }
+    return strcasecmp(name, "f2_res.ini") == 0;
+}
+
+static void write_res_ini_once(void)
+{
+    char        path[PATH_SIZE];
+    struct stat st;
+    snprintf(path, sizeof(path), "%s/" RES_INI_NAME, game->data_dir);
+    if (__real_stat(path, &st) == 0) {
+        return;
+    }
+    FILE* f = __real_fopen(path, "w");
+    if (f != nullptr) {
+        fputs(res_ini_text, f);
+        fclose(f);
+        ESP_LOGI(TAG, "Wrote %s", path);
+    }
+}
+
 FILE* __wrap_fopen(const char* path, const char* mode)
 {
     char buf[PATH_SIZE];
+    if (is_res_ini(path)) {
+        write_res_ini_once();
+        snprintf(buf, sizeof(buf), "%s/" RES_INI_NAME, game->data_dir);
+        return __real_fopen(buf, mode);
+    }
     return __real_fopen(absolute(path, buf), mode);
 }
 

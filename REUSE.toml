@@ -1,8 +1,9 @@
 version = 1
 
-# Fallout for Tanmatsu. See LICENSE for the overview. Source files carry
+# Fallout and Fallout 2 for Tanmatsu. See LICENSE for the overview. Source files carry
 # their own SPDX headers; this file covers the rest. The submodules
-# (components/fallout1/fallout1-ce and components/fallout_port/3rdparty/*)
+# (components/fallout1/fallout1-ce, components/fallout2/fallout2-ce,
+# components/fallout2/3rdparty/zlib and components/fallout_port/3rdparty/*)
 # are other repositories with their own licence files.
 #
 # When more than one entry matches a file, the last one counts. So the
@@ -16,6 +17,9 @@ path = [
     "tools/**",
     "components/fallout1/CMakeLists.txt",
     "components/fallout1/linker.lf",
+    "components/fallout2/CMakeLists.txt",
+    "components/fallout2/linker.lf",
+    "apps/**",
     "components/fallout_port/CMakeLists.txt",
     "components/fallout_port/linker.lf",
     "components/fallout_port/port/**",
@@ -37,7 +41,7 @@ SPDX-License-Identifier = "MIT"
 
 # The licence overview: it describes the whole app.
 [[annotations]]
-path = ["LICENSE", "metadata/LICENSE"]
+path = ["LICENSE", "metadata/LICENSE", "apps/*/LICENSE"]
 precedence = "override"
 SPDX-FileCopyrightText = "2026 Anne Jan Brouwer"
 SPDX-License-Identifier = "LicenseRef-SUL-1.0 AND MIT AND BSD-2-Clause AND Zlib AND Unlicense AND Apache-2.0"
@@ -52,6 +56,13 @@ SPDX-License-Identifier = "Zlib"
 
 [[annotations]]
 path = "components/fallout_port/shim/SDL_config.h"
+precedence = "override"
+SPDX-FileCopyrightText = "2026 Anne Jan Brouwer"
+SPDX-License-Identifier = "MIT"
+
+# The icons are original art, drawn by tools/mkicon.py.
+[[annotations]]
+path = ["metadata/icon*.png", "apps/*/icon*.png"]
 precedence = "override"
 SPDX-FileCopyrightText = "2026 Anne Jan Brouwer"
 SPDX-License-Identifier = "MIT"
@@ -76,6 +87,18 @@ path = "components/fallout1/fallout1-ce/**"
 precedence = "closest"
 SPDX-FileCopyrightText = "Alexander Batalov and Fallout CE contributors"
 SPDX-License-Identifier = "LicenseRef-SUL-1.0"
+
+[[annotations]]
+path = "components/fallout2/fallout2-ce/**"
+precedence = "closest"
+SPDX-FileCopyrightText = "Alexander Batalov and Fallout CE contributors"
+SPDX-License-Identifier = "LicenseRef-SUL-1.0"
+
+[[annotations]]
+path = "components/fallout2/3rdparty/zlib/**"
+precedence = "closest"
+SPDX-FileCopyrightText = "1995-2024 Jean-loup Gailly and Mark Adler"
+SPDX-License-Identifier = "Zlib"
 
 [[annotations]]
 path = "components/fallout_port/3rdparty/fpattern/**"

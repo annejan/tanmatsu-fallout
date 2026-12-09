@@ -63,6 +63,17 @@ fo1_patched_copy(src/movie_lib.cc
 list(REMOVE_ITEM engine_srcs ${FO}/src/movie_lib.cc)
 list(APPEND engine_srcs ${GEN}/movie_lib.cc)
 
+# compat_resolve_path() finds the case of each part of a path by reading
+# the whole folder (opendir, readdir), for every file the game opens or
+# looks for. FatFS on the card ignores case, so on the badge it does
+# nothing. (Fallout 2 looked for patch000.dat to patch999.dat that way:
+# 20 s before the first picture.)
+fo1_patched_copy(src/platform_compat.cc
+    "void compat_resolve_path(char* path)\n{\n#ifndef _WIN32"
+    "void compat_resolve_path(char* path)\n{\n#if 0 // Tanmatsu: FatFS ignores case")
+list(REMOVE_ITEM engine_srcs ${FO}/src/platform_compat.cc)
+list(APPEND engine_srcs ${GEN}/platform_compat.cc)
+
 idf_component_register(
     SRCS ${engine_srcs}
     PRIV_REQUIRES fallout_port

@@ -21,6 +21,9 @@ void sdl2_video_toggle_fps(void);
 /// Size of the game's picture, or 640x480 before it set one.
 void sdl2_video_size(int* w, int* h);
 
+// Fallout 2: the next present shows only this part of the screen (a film).
+void sdl2_video_film_rect(int x, int y, int w, int h);
+
 /// Stop taking the badge's input events, so that the error screen can.
 void sdl2_events_stop(void);
 
