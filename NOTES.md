@@ -168,3 +168,8 @@ The light-blue blinks, confirmed by Renze (badge.team), via the human: "Dat is w
 | 23 | Result: starts as before, the patch*.dat checks are gone (1 of 1000 left), but the time goes to opening master.dat: 68 ms at every open (FatFS fast seek maps all clusters), up to 1.3 s; 4663 opens took 264 s in 5 minutes of play. |
 | 24 | fclose() keeps up to 4 read handles of .dat archives; the next fopen("rb") of the same archive gets one back at offset 0. Any write, delete or rename closes the idle ones. |
 | 24 | Result: "a million times better". Fallout 2 first picture at 7 s (was 15 s); file calls 6.6 s in 80 s of play (was 264 s in 5 minutes); 34-38 fps; Fallout 1 fine. |
+| 25 | Release build. Fallout 2 save: "Unable to save game"; stdout: "Unable to open ARTEMPLE.SAV to write!". Probably out of files: the BSP mounts the card with 10, and build 24 keeps up to 4 archive handles. |
+| 26 | Card mounted with 20 open files; an fopen that fails with EMFILE closes the idle archive handles and tries again. Debug: failed fopen logged with errno. |
+| 26 | Result: same error. The log: SAVE.DAT "wb" goes to /sd/fallout2/SAVEGAME/SLOT01/ (ENOENT), while the slot folder was made in data/SAVEGAME. xbaseOpen() adds the data folder only if getcwd() and chdir() work; ESP-IDF has neither, so data/ was never searched or written. Older than build 24. |
+| 27 | getcwd() gives the game folder, chdir() succeeds for a folder and changes nothing (wrapped). |
+| 27 | Result: saving and loading work, also from the main menu. |

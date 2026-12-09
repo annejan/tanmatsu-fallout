@@ -44,9 +44,10 @@ target_compile_options(${COMPONENT_LIB} PRIVATE -O2)
 
 # exit() goes back to the launcher; the file functions put the game's
 # folder in front of a relative path, and fclose() keeps .dat archives
-# open for the next fopen() (port/fo_tanmatsu.cpp); the panel
+# open for the next fopen(), getcwd() and chdir() stand in for a working
+# folder (port/fo_tanmatsu.cpp); the panel
 # driver's callbacks go through port/panel_refresh.c.
-foreach(sym exit fopen fclose open opendir stat access unlink remove rename mkdir
+foreach(sym exit fopen fclose open opendir stat access unlink remove rename mkdir getcwd chdir
         esp_lcd_dpi_panel_register_event_callbacks)
     target_link_libraries(${COMPONENT_LIB} INTERFACE "-Wl,--wrap=${sym}")
 endforeach()

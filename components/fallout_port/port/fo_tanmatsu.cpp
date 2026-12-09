@@ -370,6 +370,7 @@ int __real_stat(const char* path, struct stat* st);
 DIR* __real_opendir(const char* path);
 static bool top_name_missing(const char* path);
 static void files_changed(void);
+static bool dat_files_close_idle(void);
 static FILE* dat_file_reuse(const char* path, const char* mode);
 static void dat_file_park(FILE* f, const char* path, const char* mode);
 
@@ -436,6 +437,15 @@ FILE* __wrap_fopen(const char* path, const char* mode)
     FILE_CALL_START();
     f = __real_fopen(full, mode);
     FILE_CALL_DONE("fopen", path);
+    if (f == nullptr && errno == EMFILE && dat_files_close_idle()) {
+        // The kept archive handles took the last file the card allows.
+        f = __real_fopen(full, mode);
+    }
+#ifndef FO_RELEASE
+    if (f == nullptr) {
+        ESP_LOGW(TAG, "fopen %s \"%s\": %s", full, mode, strerror(errno));
+    }
+#endif
     dat_file_park(f, full, mode);
     return f;
 }
@@ -578,6 +588,25 @@ int __wrap_fclose(FILE* f)
     return __real_fclose(f);
 }
 
+// Closes the kept archive handles nobody uses; true if there were any.
+static bool dat_files_close_idle(void)
+{
+    if (top_names_lock == nullptr) {
+        return false;
+    }
+    bool closed = false;
+    xSemaphoreTakeRecursive(top_names_lock, portMAX_DELAY);
+    for (dat_file& slot : dat_files) {
+        if (slot.file != nullptr && !slot.in_use) {
+            __real_fclose(slot.file);
+            slot.file = nullptr;
+            closed    = true;
+        }
+    }
+    xSemaphoreGiveRecursive(top_names_lock);
+    return closed;
+}
+
 static void files_changed(void)
 {
     if (top_names_lock == nullptr) {
@@ -677,6 +706,36 @@ int __wrap_rename(const char* from, const char* to)
     char a[PATH_SIZE], b[PATH_SIZE];
     files_changed();
     return __real_rename(absolute(from, a), absolute(to, b));
+}
+
+// ESP-IDF has no working folder. Fallout 2 (xbaseOpen) checks that its
+// "data" folder is there with getcwd() and chdir(): without these, data/
+// is never searched, and saved games go to a SAVEGAME folder in the top
+// folder that is not there ("Error saving game"). getcwd() gives the
+// game's folder; chdir() changes nothing, and succeeds for a folder.
+char* __wrap_getcwd(char* buf, size_t size)
+{
+    const char* dir = game != nullptr ? game->data_dir : "/";
+    if (buf == nullptr || size <= strlen(dir)) {
+        errno = buf == nullptr ? EINVAL : ERANGE;
+        return nullptr;
+    }
+    strcpy(buf, dir);
+    return buf;
+}
+
+int __wrap_chdir(const char* path)
+{
+    char        buf[PATH_SIZE];
+    struct stat st;
+    if (__real_stat(absolute(path, buf), &st) != 0) {
+        return -1;
+    }
+    if (!S_ISDIR(st.st_mode)) {
+        errno = ENOTDIR;
+        return -1;
+    }
+    return 0;
 }
 
 int __real_mkdir(const char* path, mode_t mode);

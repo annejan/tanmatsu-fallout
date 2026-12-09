@@ -115,7 +115,10 @@ static void fatal_message(const char* message) {
 static esp_err_t mount_sd_card(void) {
     esp_err_t err = ESP_FAIL;
     for (int attempt = 0; attempt < 3; attempt++) {
-        err = bsp_storage_mount(BSP_STORAGE_TYPE_SDCARD, FO_SD_MOUNT);
+        // 20 open files, not the BSP's 10: the game keeps its archives
+        // open, the engine keeps up to 4 more of their handles (fo_tanmatsu.cpp),
+        // and a save writes several files at once.
+        err = bsp_storage_mount_advanced(BSP_STORAGE_TYPE_SDCARD, FO_SD_MOUNT, 20, false);
         if (err == ESP_OK) {
             return ESP_OK;
         }
