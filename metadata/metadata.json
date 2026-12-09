@@ -1,6 +1,6 @@
 {
   "name": "Fallout engine",
-  "description": "Fallout Community Edition for Fallout and Fallout 2, used by the Fallout and Fallout 2 apps. Start those, not this one.",
+  "description": "Fallout Community Edition for Fallout and Fallout 2. Used by the Fallout and Fallout 2 apps - start those and not this one.",
   "repository_url": "https://github.com/annejan/tanmatsu-fallout",
   "categories": [
     "games"

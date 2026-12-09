@@ -1,6 +1,6 @@
 {
   "name": "Fallout",
-  "description": "Fallout (1997) on Fallout Community Edition, with music, sound and the films. Bring your own data - the game folder in /fallout on the SD card. Played with the mouse - the badge keys make a pointer, a USB mouse works too.",
+  "description": "Fallout (1997) on Fallout Community Edition with music and sound and the films. Bring your own data - the game folder in /fallout on the SD card. Played with the mouse - the badge keys make a pointer and a USB mouse works too.",
   "repository_url": "https://github.com/annejan/tanmatsu-fallout",
   "categories": [
     "games"
