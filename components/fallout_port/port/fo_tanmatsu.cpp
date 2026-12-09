@@ -1,0 +1,391 @@
+// SPDX-FileCopyrightText: 2026 Anne Jan Brouwer
+// SPDX-License-Identifier: MIT
+//
+// Starts Fallout or Fallout 2 on its own task, gives the game a way out,
+// and makes its relative paths work. After tanmatsu-devilutionx's
+// port/dvx_tanmatsu.cpp and tanmatsu-duke3d's file wrappers (relicensed
+// from GPL-3.0-or-later to MIT by their author for this port).
+//
+// One binary holds both engines (components/fallout1, components/fallout2).
+// The launcher starts it from one of two "script" apps, with the path of
+// that app's game file as the AppFS boot argument; the file names the game.
+// Started without one, it takes the game whose data is on the card.
+
+#include "fo_tanmatsu.h"
+
+#include <SDL.h>
+
+#include <atomic>
+#include <cerrno>
+#include <cstdarg>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <dirent.h>
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+#include "appfs.h"
+#include "audio_out.h"
+#include "bsp/device.h"
+#include "crashlog.h"
+#include "display.h"
+#include "esp_app_desc.h"
+#include "esp_heap_caps.h"
+#include "esp_log.h"
+#include "esp_pm.h"
+#include "esp_system.h"
+#include "esp_timer.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/idf_additions.h"
+#include "freertos/task.h"
+#include "sdkconfig.h"
+#include "sdl2_tanmatsu.h"
+#include "sdlog.h"
+#include "usb_mouse.h"
+
+static const char TAG[] = "fallout";
+
+// The engines' main(), renamed by the build (-Dmain=fallout1_main), so with
+// C++ linkage. A game that is not in this build is NULL.
+int fallout1_main(int argc, char* argv[]) __attribute__((weak));
+int fallout2_main(int argc, char* argv[]) __attribute__((weak));
+
+// The game's stack lives in PSRAM.
+#define GAME_STACK_SIZE (256 * 1024)
+#define LEAVE_TIMEOUT_MS 5000
+
+static const fo_game_t games[] = {
+    {1, "Fallout", FO_SD_MOUNT "/fallout", "master.dat"},
+    {2, "Fallout 2", FO_SD_MOUNT "/fallout2", "master.dat"},
+};
+
+static const fo_game_t* game;
+static TaskHandle_t     game_handle;
+static void (*show_error)(const char* message);
+static std::atomic<bool> exiting;
+static char              error_text[300];
+
+extern "C" __attribute__((noreturn)) void __wrap_exit(int status);
+
+static bool have(const char* dir, const char* name)
+{
+    char        path[160];
+    struct stat st;
+    snprintf(path, sizeof(path), "%s/%s", dir, name);
+    return stat(path, &st) == 0;
+}
+
+static bool linked(int number)
+{
+    return number == 1 ? fallout1_main != nullptr : fallout2_main != nullptr;
+}
+
+const fo_game_t* fo_tanmatsu_select(void)
+{
+    // The launcher's boot argument: a game file names its game ("fallout1"
+    // or "fallout2" on its first line). A plain launch passes a folder.
+    const char* arg = NULL;
+    if (appfsBootselGet(NULL, &arg) != APPFS_INVALID_FD && arg != NULL && arg[0] != '\0') {
+        struct stat st;
+        if (stat(arg, &st) == 0 && S_ISREG(st.st_mode)) {
+            char  line[32] = {0};
+            FILE* f        = fopen(arg, "r");
+            if (f != NULL) {
+                fgets(line, sizeof(line), f);
+                fclose(f);
+            }
+            const int number = strstr(line, "fallout2") != NULL ? 2 : 1;
+            ESP_LOGI(TAG, "Started for %s by %s", games[number - 1].title, arg);
+            game = &games[number - 1];
+            return linked(number) ? game : NULL;
+        }
+    }
+    // No game file: the first game that is in this build and on the card.
+    for (const fo_game_t& g : games) {
+        if (linked(g.number) && have(g.data_dir, g.master_dat)) {
+            game = &g;
+            return game;
+        }
+    }
+    for (const fo_game_t& g : games) {
+        if (linked(g.number)) {
+            game = &g;
+            return game;
+        }
+    }
+    return NULL;
+}
+
+static void game_task(void* arg)
+{
+    (void)arg;
+    ESP_LOGI(TAG, "Starting %s, data in %s", game->title, game->data_dir);
+    sdlog_flush();
+    static char arg0[] = "fallout";
+    char*       argv[] = {arg0, nullptr};
+    const int   result = game->number == 1 ? fallout1_main(1, argv) : fallout2_main(1, argv);
+    ESP_LOGI(TAG, "The game returned %d", result);
+    __wrap_exit(result);
+}
+
+static void alloc_failed(size_t size, uint32_t caps, const char* function)
+{
+    static int64_t window;
+    static int     count;
+    const int64_t  now = esp_timer_get_time();
+    if (now - window > 1000000) {
+        window = now;
+        count  = 0;
+    }
+    if (++count > 5) {
+        return;
+    }
+    ESP_LOGW(TAG, "Allocation of %u bytes (caps 0x%x) failed in %s; internal %u free (largest %u), PSRAM %u free (largest %u)",
+             (unsigned)size, (unsigned)caps, function ? function : "?",
+             (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
+             (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL),
+             (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM),
+             (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM));
+}
+
+#ifndef FO_RELEASE
+static void heartbeat_task(void* arg)
+{
+    (void)arg;
+    for (;;) {
+        vTaskDelay(pdMS_TO_TICKS(2000));
+        // Free sizes only. heap_caps_get_largest_free_block() walks every
+        // block of the heap under its spinlock, with interrupts off; with
+        // Fallout's many small blocks that took 15 to 27 ms, a malloc() on
+        // the other core spun on the lock with interrupts off too, the
+        // panel's refresh interrupt came late and the panel showed light
+        // blue (NOTES.md, builds 3 to 15).
+        ESP_LOGI(TAG, "alive: internal %u free, PSRAM %u free, game stack %u bytes left, frame %u",
+                 (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
+                 (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM),
+                 game_handle ? (unsigned)uxTaskGetStackHighWaterMark(game_handle) : 0u,
+                 sdl2_video_frame_number());
+        sdlog_sync();
+        fflush(stdout);
+        fsync(fileno(stdout));
+    }
+}
+#endif
+
+void fo_tanmatsu_start(void (*show_error_function)(const char* message))
+{
+    show_error = show_error_function;
+#if CONFIG_PM_ENABLE
+    static esp_pm_lock_handle_t pm_lock;
+    if (esp_pm_lock_create(ESP_PM_CPU_FREQ_MAX, 0, "fallout", &pm_lock) == ESP_OK) {
+        esp_pm_lock_acquire(pm_lock);
+    }
+#endif
+    heap_caps_register_failed_alloc_callback(alloc_failed);
+    char sha[17] = {0};
+    esp_app_get_elf_sha256(sha, sizeof(sha));
+    ESP_LOGI(TAG, "Build %s, ELF %s", esp_app_get_description()->version, sha);
+
+    if (xTaskCreatePinnedToCoreWithCaps(game_task, "fo-game", GAME_STACK_SIZE, nullptr, 5, &game_handle, 0,
+                                        MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) != pdPASS) {
+        if (show_error != nullptr) {
+            show_error("Not enough memory to start the game.");
+        }
+        sdl2_tanmatsu_quit();
+    }
+    usb_mouse_start();
+#ifndef FO_RELEASE
+    xTaskCreatePinnedToCore(heartbeat_task, "fo-heartbeat", 3072, nullptr, 2, nullptr, 1);
+    crashlog_watch();
+#endif
+}
+
+extern "C" void sdl2_tanmatsu_quit(void)
+{
+    static std::atomic_flag quitting = ATOMIC_FLAG_INIT;
+    if (quitting.test_and_set()) {
+        for (;;) {
+            vTaskDelay(portMAX_DELAY);
+        }
+    }
+    ESP_LOGI(TAG, "Quitting to the launcher");
+    audio_out_stop();
+    if (!display_present_wait_ms(500)) {
+        ESP_LOGW(TAG, "The last picture did not finish in 500 ms");
+    }
+    fflush(stdout);
+    fflush(stderr);
+    fsync(fileno(stdout));
+    sdlog_stop();
+    bsp_device_restart_to_launcher();
+    for (;;) {
+        vTaskDelay(portMAX_DELAY);
+    }
+}
+
+static void leave_task(void* arg)
+{
+    (void)arg;
+    vTaskDelay(pdMS_TO_TICKS(LEAVE_TIMEOUT_MS));
+    if (!exiting.load()) {
+        ESP_LOGW(TAG, "The game did not stop in %d ms", LEAVE_TIMEOUT_MS);
+        sdl2_tanmatsu_quit();
+    }
+    vTaskDelete(nullptr);
+}
+
+extern "C" void sdl2_tanmatsu_leave(void)
+{
+    static std::atomic_flag asked = ATOMIC_FLAG_INIT;
+    if (asked.test_and_set()) {
+        sdl2_tanmatsu_quit();
+    }
+    ESP_LOGI(TAG, "Power button: asking the game to stop");
+    SDL_Event ev;
+    memset(&ev, 0, sizeof(ev));
+    ev.type = SDL_QUIT;
+    SDL_PushEvent(&ev);
+    xTaskCreatePinnedToCore(leave_task, "fo-leave", 4096, nullptr, 7, nullptr, 1);
+}
+
+extern "C" void sdl2_tanmatsu_error_text(const char* text)
+{
+    if (text == nullptr || text[0] == '\0') {
+        return;
+    }
+    snprintf(error_text, sizeof(error_text), "%s", text);
+}
+
+extern "C" __attribute__((noreturn)) void __wrap_exit(int status)
+{
+    static TaskHandle_t exit_task;
+    ESP_LOGI(TAG, "exit(%d)", status);
+    if (exiting.exchange(true)) {
+        if (xTaskGetCurrentTaskHandle() == exit_task) {
+            sdl2_tanmatsu_quit();
+        }
+        for (;;) {
+            vTaskDelay(portMAX_DELAY);
+        }
+    }
+    exit_task = xTaskGetCurrentTaskHandle();
+    if (status != 0 && show_error != nullptr) {
+        audio_out_stop();
+        fflush(stdout);
+        sdlog_flush();
+        display_present_wait_ms(500);
+        sdl2_events_stop();
+        show_error(error_text[0] ? error_text
+                                 : "The game stopped with an error.\n\nThe debug build keeps stdout.txt and\nlog.txt in the game's folder on the card.");
+    }
+    sdl2_tanmatsu_quit();
+    for (;;) {
+    }
+}
+
+// Paths. ESP-IDF has no working directory, and the game opens everything
+// by relative paths: "master.dat", "data\\SAVEGAME\\...", opendir(".").
+// These wrappers (-Wl,--wrap) put the game's folder in front of a relative
+// path and turn backslashes into slashes. Absolute paths pass unchanged.
+
+#define PATH_SIZE 256
+
+static const char* absolute(const char* path, char* buf)
+{
+    if (path == nullptr || path[0] == '/' || game == nullptr) {
+        return path;
+    }
+    while (path[0] == '.' && (path[1] == '/' || path[1] == '\\')) {
+        path += 2;
+    }
+    if (path[0] == '.' && path[1] == '\0') {
+        path++;
+    }
+    int n = snprintf(buf, PATH_SIZE, "%s%s%s", game->data_dir, path[0] ? "/" : "", path);
+    if (n >= PATH_SIZE) {
+        n = PATH_SIZE - 1;
+    }
+    for (int i = 0; i < n; i++) {
+        if (buf[i] == '\\') {
+            buf[i] = '/';
+        }
+    }
+    // FatFS does not take a slash at the end of a folder name.
+    while (n > 1 && buf[n - 1] == '/') {
+        buf[--n] = '\0';
+    }
+    return buf;
+}
+
+extern "C" {
+
+FILE* __real_fopen(const char* path, const char* mode);
+FILE* __wrap_fopen(const char* path, const char* mode)
+{
+    char buf[PATH_SIZE];
+    return __real_fopen(absolute(path, buf), mode);
+}
+
+int __real_open(const char* path, int flags, int mode);
+int __wrap_open(const char* path, int flags, ...)
+{
+    char    buf[PATH_SIZE];
+    va_list ap;
+    va_start(ap, flags);
+    const int mode = (flags & O_CREAT) ? va_arg(ap, int) : 0;
+    va_end(ap);
+    return __real_open(absolute(path, buf), flags, mode);
+}
+
+DIR* __real_opendir(const char* path);
+DIR* __wrap_opendir(const char* path)
+{
+    char buf[PATH_SIZE];
+    return __real_opendir(absolute(path, buf));
+}
+
+int __real_stat(const char* path, struct stat* st);
+int __wrap_stat(const char* path, struct stat* st)
+{
+    char buf[PATH_SIZE];
+    return __real_stat(absolute(path, buf), st);
+}
+
+int __real_access(const char* path, int mode);
+int __wrap_access(const char* path, int mode)
+{
+    char buf[PATH_SIZE];
+    return __real_access(absolute(path, buf), mode);
+}
+
+int __real_unlink(const char* path);
+int __wrap_unlink(const char* path)
+{
+    char buf[PATH_SIZE];
+    return __real_unlink(absolute(path, buf));
+}
+
+int __real_remove(const char* path);
+int __wrap_remove(const char* path)
+{
+    char buf[PATH_SIZE];
+    return __real_remove(absolute(path, buf));
+}
+
+int __real_rename(const char* from, const char* to);
+int __wrap_rename(const char* from, const char* to)
+{
+    char a[PATH_SIZE], b[PATH_SIZE];
+    return __real_rename(absolute(from, a), absolute(to, b));
+}
+
+int __real_mkdir(const char* path, mode_t mode);
+int __wrap_mkdir(const char* path, mode_t mode)
+{
+    char buf[PATH_SIZE];
+    return __real_mkdir(absolute(path, buf), mode);
+}
+
+}  // extern "C"

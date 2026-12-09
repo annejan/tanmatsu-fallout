@@ -1,0 +1,9 @@
+[submodule "components/fallout1/fallout1-ce"]
+	path = components/fallout1/fallout1-ce
+	url = https://github.com/alexbatalov/fallout1-ce.git
+[submodule "components/fallout_port/3rdparty/fpattern"]
+	path = components/fallout_port/3rdparty/fpattern
+	url = https://github.com/alexbatalov/fpattern.git
+[submodule "components/fallout_port/3rdparty/adecode"]
+	path = components/fallout_port/3rdparty/adecode
+	url = https://github.com/alexbatalov/adecode.git

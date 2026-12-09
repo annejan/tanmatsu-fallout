@@ -1,0 +1,24 @@
+# The engine's static data without start values goes to PSRAM.
+# Needs CONFIG_SPIRAM_ALLOW_BSS_SEG_EXTERNAL_MEMORY=y.
+#
+# The world map's walk mask (game/worldmap_walkmask.cc,
+# WALKMASK_MASK_DATA, 199,500 bytes) is a table with start values that the
+# game only reads (game/worldmap.cc), but it is not declared const, so it
+# would take 200 KB of internal RAM. Its object's data goes to flash with
+# the read-only data instead.
+
+[scheme:fo1_extram_bss]
+entries:
+    bss -> extern_ram
+    common -> extern_ram
+
+[scheme:fo1_data_in_flash]
+entries:
+    data -> flash_rodata
+
+[mapping:fallout1]
+archive: libfallout1.a
+entries:
+    if ESP_ALLOW_BSS_SEG_EXTERNAL_MEMORY = y:
+        * (fo1_extram_bss)
+    worldmap_walkmask (fo1_data_in_flash)
