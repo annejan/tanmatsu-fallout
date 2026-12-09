@@ -176,3 +176,4 @@ The light-blue blinks, confirmed by Renze (badge.team), via the human: "Dat is w
 | 27 | Playtester: loading felt a bit slower. Log: with data/ now searched first, 1462 lookups of files that are not there (10 ms each); file calls 92 s in 3 minutes. |
 | 28 | Folder lists (hashes of the lower-case names, in PSRAM, up to 24 folders) for every folder under the game folder replace the top-folder list: fopen/open for reading, stat and access answer "not there" from them. |
 | 28 | Result: all worked (save, map change, load, Fallout 1). Fallout 2 file calls 10 s in 2 minutes of play (was 92 s in 3 minutes). |
+| 0.1.1 | crashlog.c/.h tested DVX_RELEASE (from the Diablo port), so the release build kept the crash record and the 30 s stall detector. They now test FO_RELEASE. Found by the ScummVM session. |

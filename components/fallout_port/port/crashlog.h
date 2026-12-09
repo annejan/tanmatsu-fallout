@@ -15,7 +15,7 @@
 extern "C" {
 #endif
 
-#ifdef DVX_RELEASE
+#ifdef FO_RELEASE
 // A release build has none of this.
 static inline bool crashlog_pending(void) { return false; }
 static inline void crashlog_report(void) {}
