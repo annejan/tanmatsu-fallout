@@ -92,6 +92,43 @@
   that can run before the game starts: build 21 went back to the launcher
   at once, with no log. Create the lock when the game starts, and pass every
   earlier call straight through.
+  Source: a2c5c46. Badge: yes (builds 21-23). Belongs: storage-memory.md.
+- ESP-IDF has no working folder: getcwd() and chdir() fail. Fallout 2 CE
+  (xfile.cc xbaseOpen) adds its data folder to the search list only if
+  chdir() into it works, so data/ was never searched or written, and saves
+  failed ("Error saving game": SAVE.DAT went to a SAVEGAME folder in the top
+  folder that is not there). Wrap both: getcwd() gives the game folder,
+  chdir() succeeds for a folder and changes nothing. Look for chdir/getcwd
+  in any engine. Source: e631e61. Badge: yes (build 27, saves work).
+  Belongs: other-ports.md / storage-memory.md.
+- Once data/ is searched, the engine looks there first for every file it
+  then reads from master.dat: 1462 misses at 10 ms each in 3 minutes of
+  play (the playtester felt loading slow). One folder list is not enough:
+  keep a name list per folder under the game folder (hashes of lower-case
+  names, sorted, in PSRAM, 24 folders) and answer misses for fopen/open
+  (read), stat and access from it; clear all at any write. Source: f02202f.
+  Badge: yes (file time 92 s in 3 min, now 10 s in 2 min). Belongs:
+  storage-memory.md.
+- bsp_storage_mount() mounts the SD card with max_files 10. Kept handles
+  (archives, logs) use them up and a save's fopen("wb") fails with EMFILE.
+  Mount with bsp_storage_mount_advanced(type, mount, 20, false) and, on
+  EMFILE, close idle kept handles and retry. Source: e631e61 (main/main.c).
+  Badge: suspected, not proven (the save failure had another cause).
+  Belongs: storage-memory.md.
+- Code copied from a sibling port keeps its release macro: crashlog.c/.h
+  tested DVX_RELEASE (Diablo) while Fallout defines FO_RELEASE, so the
+  release build kept the crash record and the 30 s stall detector. After
+  copying, grep for the other port's macro prefixes; check the release ELF
+  with nm for symbols that should be gone. Found by the ScummVM session.
+  Source: 706470d. Badge: no (never triggered). Belongs: other-ports.md.
+- The app repository validator allows no commas in "description" (pattern
+  ^[A-Za-z0-9_\\- .!@#$%^&*()\\/\\\\]+$). Run .validator/validate.js before
+  the pull request. Source: 1cc2116. Badge: no. Belongs: releasing.md.
+- Script apps (type script, interpreter = the engine slug) get a boot
+  argument under /int/apps/<slug>/<file>, and /int is not mounted in the
+  engine: stat() fails. Pick the game from the file name. Source:
+  fo_tanmatsu_select() in components/fallout_port/port/fo_tanmatsu.cpp
+  (f35e000). Badge: yes. Belongs: releasing.md / other-ports.md.
 - Never call heap_caps_get_largest_free_block() (or heap_caps_get_info,
   heap_caps_print_heap_info, heap_caps_check_integrity) periodically. It walks
   every block under the heap spinlock with interrupts off. With an engine
